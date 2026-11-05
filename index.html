@@ -30,7 +30,7 @@
 
 <div class="box">
   <h2>Historical temperature</h2>
-  <button onclick="setRange(180,this)" class="on">1 hour</button><button onclick="setRange(1080,this)">6 hours</button><button onclick="setRange(4320,this)">24 hours</button><button onclick="setRange(10000,this)">All (max 10,000)</button>
+  <button onclick="setRange(5,this)" class="on">5 min</button><button onclick="setRange(30,this)">30 min</button><button onclick="setRange(60,this)">1 hour</button><button onclick="setRange(180,this)">3 hours</button>
   <a class="btn g" id="sheetLink" target="_blank">Open Google Sheet</a>
   <canvas id="hist" height="110"></canvas>
   <div style="font-size:.75rem;color:#888">Dashed lines = limits (39°C overheat, 30°C too low). Full history is stored in Google Sheets.</div>
@@ -59,12 +59,13 @@
 const DB_URL    = "https://fms209-monitor-default-rtdb.asia-southeast1.firebasedatabase.app";   // no slash at end
 const SHEET_URL = "https://docs.google.com/spreadsheets/d/1f1jTeSDqQbZB1o25FHEuZC3Eb7uVatt4aKs76t116GU";
 const HIGH = 39, LOW = 30;
+const INTERVAL_S = 2;     // must match SEND_INTERVAL_MS in the ESP32 program (2000 ms = 2 s)
 
 const KEYS = ["left","centre","right","middle","bottom"];
 const NAME = {left:"Left",centre:"Centre",right:"Right",middle:"Middle",bottom:"Bottom"};
 const COLORS = ["#e53935","#1e88e5","#43a047","#fb8c00","#8e24aa"];
 const $ = id => document.getElementById(id);
-let rows = [], range = 180;
+let rows = [], rangeMin = 5;
 $("sheetLink").href = SHEET_URL;
 
 $("cards").innerHTML = KEYS.map((k,i) => `<div class="card"><div class="n">${NAME[k]}</div><div class="v" id="v-${k}" style="color:${COLORS[i]}">--</div></div>`).join("");
@@ -78,16 +79,34 @@ const bar = new Chart($("bar"), { type:"bar",
   data:{labels:KEYS.map(k=>NAME[k]),datasets:[{label:"Average",data:[],backgroundColor:"#1a73e8"},{label:"Min",data:[],backgroundColor:"#90caf9"},{label:"Max",data:[],backgroundColor:"#ef5350"}]},
   options:{animation:false,scales:{y:{title:{display:true,text:"°C"}}}} });
 
-function setRange(n, btn){ range = n; document.querySelectorAll("button").forEach(b=>b.classList.remove("on")); btn.classList.add("on"); load(); }
+let streamOK=false, pending=false;
+const limitN = () => Math.ceil(rangeMin*60/INTERVAL_S)+5;
+const valid = r => r && typeof r.ts==="number" && KEYS.every(k=>typeof r[k]==="number");
 
-async function load(){
+function setRange(n,btn){ rangeMin=n; document.querySelectorAll("button").forEach(b=>b.classList.remove("on")); btn.classList.add("on"); load(); }
+
+async function load(){            // history: once at start, when range changes, or if live stream fails
   try{
-    const res = await fetch(`${DB_URL}/readings.json?orderBy=%22%24key%22&limitToLast=${range}`);
-    const data = await res.json();
-    rows = Object.values(data||{}).filter(r=>KEYS.every(k=>typeof r[k]==="number")).sort((a,b)=>a.ts-b.ts);
-    draw();
-    $("status").textContent = "· updated " + new Date().toLocaleTimeString();
-  }catch(e){ $("status").textContent = "· cannot reach database"; }
+    const res=await fetch(`${DB_URL}/readings.json?orderBy=%22%24key%22&limitToLast=${limitN()}`);
+    const data=await res.json();
+    rows=Object.values(data||{}).filter(valid).sort((a,b)=>a.ts-b.ts);
+    schedule();
+  }catch(e){ $("status").textContent="· cannot reach database"; }
+}
+function addRecords(list){        // live: new readings pushed by Firebase
+  let added=false;
+  list.filter(valid).sort((a,b)=>a.ts-b.ts).forEach(r=>{ if(!rows.length||r.ts>rows[rows.length-1].ts){rows.push(r);added=true;} });
+  if(added){ rows=rows.slice(-limitN()); schedule(); }
+}
+function schedule(){ if(pending) return; pending=true; setTimeout(()=>{pending=false;draw();},200); }
+
+function startStream(){           // Firebase pushes each new reading instantly (no waiting)
+  const es=new EventSource(`${DB_URL}/readings.json?orderBy=%22%24key%22&limitToLast=1`);
+  const onMsg=e=>{ streamOK=true;
+    try{ const m=JSON.parse(e.data); if(!m||m.data==null) return;
+      addRecords(valid(m.data)?[m.data]:Object.values(m.data)); }catch(err){} };
+  es.addEventListener("put",onMsg); es.addEventListener("patch",onMsg);
+  es.onerror=()=>{streamOK=false;};
 }
 
 function bucket(n){
@@ -123,13 +142,13 @@ function draw(){
 
   // historical chart
   const d=bucket(300);
-  hist.data.labels=d.map(r=>new Date(r.ts).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}));
+  hist.data.labels=d.map(r=>new Date(r.ts).toLocaleTimeString("en-GB"));
   KEYS.forEach((k,i)=>hist.data.datasets[i].data=d.map(r=>r[k]));
   hist.data.datasets[5].data=d.map(()=>HIGH); hist.data.datasets[6].data=d.map(()=>LOW);
   hist.update();
 
   // statistics
-  const recent=rows.slice(-30);
+  const recent=rows.filter(r=>r.ts>last.ts-600000);
   const st=KEYS.map(k=>{const v=rows.map(r=>r[k]);
     return {k,avg:v.reduce((a,b)=>a+b)/v.length,min:Math.min(...v),max:Math.max(...v),s:slope(rows,k),s10:slope(recent,k)};});
   $("stats").innerHTML=st.map(o=>`<tr><td><b>${NAME[o.k]}</b></td><td>${o.avg.toFixed(2)}</td><td>${o.min.toFixed(2)}</td><td>${o.max.toFixed(2)}</td><td>${(o.max-o.min).toFixed(2)}</td><td>${trendTxt(o.s)}</td><td>${trendTxt(o.s10)}</td></tr>`).join("");
@@ -159,8 +178,11 @@ function draw(){
   $("latest").innerHTML=rows.slice(-10).reverse().map(r=>`<tr><td>${new Date(r.ts).toLocaleTimeString()}</td>${KEYS.map(k=>`<td>${r[k].toFixed(1)}</td>`).join("")}</tr>`).join("");
 }
 
-load();
-setInterval(load, 10000);
+load().then(startStream);
+setInterval(()=>{ if(!streamOK) load(); }, 3000);      // backup if the live stream is blocked
+setInterval(()=>{ if(!rows.length) return;
+  const s=Math.max(0,Math.round((Date.now()-rows[rows.length-1].ts)/1000));
+  $("status").textContent=(streamOK?"· ● LIVE":"· polling")+" · last reading "+s+" s ago"; },1000);
 </script>
 </body>
 </html>
