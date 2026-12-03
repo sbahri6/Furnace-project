@@ -30,7 +30,7 @@
 
 <div class="box">
   <h2>Historical temperature</h2>
-  <button onclick="setRange(5,this)" class="on">5 min</button><button onclick="setRange(30,this)">30 min</button><button onclick="setRange(60,this)">1 hour</button><button onclick="setRange(180,this)">3 hours</button>
+  <button onclick="setRange(5,this)" class="on">5 min</button><button onclick="setRange(30,this)">30 min</button><button onclick="setRange(60,this)">1 hour</button><button onclick="setRange(180,this)">3 hours</button><button onclick="setRange(360,this)">6 hours</button><button onclick="setRange(1440,this)">24 hours</button>
   <a class="btn g" id="sheetLink" target="_blank">Open Google Sheet</a>
   <canvas id="hist" height="110"></canvas>
   <div style="font-size:.75rem;color:#888">Dashed lines = limits (39°C overheat, 30°C too low). Full history is stored in Google Sheets.</div>
@@ -140,9 +140,9 @@ function draw(){
   else if(cold.length){b.style.display="block";b.style.background="#1976d2";b.textContent="⚠ Below "+LOW+"°C: "+cold.map(k=>NAME[k]+" "+last[k].toFixed(1)+"°C").join(", ");}
   else b.style.display="none";
 
-  // historical chart
+  // historical chart (x-axis labels now show date + time, e.g. "03 Dec, 14:32:05")
   const d=bucket(300);
-  hist.data.labels=d.map(r=>new Date(r.ts).toLocaleTimeString("en-GB"));
+  hist.data.labels=d.map(r=>new Date(r.ts).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   KEYS.forEach((k,i)=>hist.data.datasets[i].data=d.map(r=>r[k]));
   hist.data.datasets[5].data=d.map(()=>HIGH); hist.data.datasets[6].data=d.map(()=>LOW);
   hist.update();
